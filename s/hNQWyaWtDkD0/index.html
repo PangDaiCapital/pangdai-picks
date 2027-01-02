@@ -99,6 +99,27 @@ h2 .n{color:var(--faint);font-weight:400;min-width:0}
 .fr .fv{flex:0 0 auto;font-variant-numeric:tabular-nums;font-size:13px;color:var(--dim)}
 .note{padding:0 12px 11px;color:var(--faint);font-size:12px;line-height:1.45}
 footer{padding:14px 12px 28px;color:var(--faint);font-size:12px;text-align:center}
+/* 浮動半截視窗（2027-01-02 使用者：「可以做一個浮動假視窗 這樣彈射一半出來看」）。
+   點警報或自選股任一列，從下面彈出一半，上面那半仍看得到原本的清單。 */
+#back{position:fixed;inset:0;background:rgba(0,0,0,.45);opacity:0;pointer-events:none;
+      transition:opacity .22s;z-index:8}
+#back.on{opacity:1;pointer-events:auto}
+#sheet{position:fixed;left:0;right:0;bottom:0;z-index:9;background:var(--panel);
+       border-top:1px solid var(--line2);border-radius:14px 14px 0 0;
+       max-height:62vh;overflow-y:auto;transform:translateY(102%);
+       transition:transform .26s cubic-bezier(.22,.7,.3,1);
+       padding-bottom:calc(14px + env(safe-area-inset-bottom));
+       box-shadow:0 -8px 28px rgba(0,0,0,.28)}
+#sheet.on{transform:translateY(0)}
+@media (prefers-reduced-motion:reduce){ #sheet,#back{transition:none} }
+#sheet .grab{width:38px;height:4px;border-radius:2px;background:var(--line2);
+       margin:8px auto 2px}
+#sheet .shd{display:flex;align-items:baseline;gap:8px;padding:4px 14px 8px}
+#sheet .shd .t{font-size:16px;font-weight:700}
+#sheet .shd .c{font-size:12px;color:var(--faint)}
+#sheet .shd .x{margin-inline-start:auto;font:inherit;font-size:13px;min-height:34px;
+       padding:0 12px;border-radius:6px;border:1px solid var(--line2);
+       background:var(--bg);color:var(--fg)}
 </style>
 </head>
 <body>
@@ -108,6 +129,8 @@ footer{padding:14px 12px 28px;color:var(--faint);font-size:12px;text-align:cente
 </header>
 <main id="app"></main>
 <footer id="foot">唯讀，不能下單</footer>
+<div id="back"></div>
+<div id="sheet" role="dialog" aria-modal="true" aria-label="個股"></div>
 <script>
 'use strict';
 const $ = (i) => document.getElementById(i);
@@ -133,6 +156,33 @@ const PAINT_WHY = {
   none: '平高或平低，四條都不符',
 };
 let doc = null, paintFilt = 'all', kSel = null;
+// 週期：日 / 5分 / 15分 / 60分。分鐘 K 只有最後一個交易日那一天。
+const TFS = [['D', '日'], ['5', '5分'], ['15', '15分'], ['60', '60分']];
+let tf = 'D';
+try { tf = localStorage.getItem('sig-tf') || 'D'; } catch (e) {}
+// 拿某一檔某個週期的 K；那個週期沒有就退回日線，**不要給空圖**
+const kOf = (sym, want) => {
+  const all = (doc.kline || {})[sym];
+  if (!all) return null;
+  return all[want] || all.D || null;
+};
+
+// **網頁自己也會被快取 10 分鐘。** 2027-01-02 踩到：我讓 data.json 帶了變動參數
+// 繞過 CDN，卻忘了 index.html 本身 —— 使用者手機上還是舊版網頁（只有清單、
+// 沒有 K 棒），資料再新也沒用，看起來像「完全沒解決問題」。
+//
+// 做法：推送時把這份網頁的雜湊同時寫進網頁與 data.json。對不上就代表手上這份
+// 是舊的，用一個新的查詢字串重新載入 —— 網址變了，CDN 跟瀏覽器都只能回源。
+const BUILD = '80b11e192f';
+function checkBuild(want) {
+  if (!want || want === BUILD) return false;
+  // 已經帶著這個版本號回來還是對不上 → 伺服器那邊真的還沒更新，**不要再重載**，
+  // 不然會變成無限重整。
+  const have = new URLSearchParams(location.search).get('v');
+  if (have === want) return false;
+  location.replace(location.pathname + '?v=' + encodeURIComponent(want));
+  return true;
+}
 
 function head() {
   const bits = [];
@@ -207,21 +257,29 @@ function secK() {
   const kl = doc.kline || {}, q = doc.quotes || [];
   const have = q.filter((x) => kl[x.symbol]);
   if (!have.length) {
-    return `<section><h2>K 線</h2><div class="empty">
+    return `<section><h2><b>K 線</b></h2><div class="empty">
       沒有日線資料。電腦上跑 <code>python scripts/fetch_market_yahoo.py</code> 補抓。
       </div></section>`;
   }
   if (!kSel || !kl[kSel]) kSel = have[0].symbol;
   const me = have.find((x) => x.symbol === kSel) || have[0];
-  const k = kl[kSel], n = k.t.length;
+  const k = kOf(kSel, tf), n = k.t.length;
+  // 這一檔有哪幾個週期 —— 沒有資料的週期就不要給鈕，按了沒反應比沒有更糟
+  const mine = kl[kSel] || {};
   const col = CODE[k.k[n - 1]];
+  const prev = tf === 'D' ? '昨' : '前一根';
   const why = col
     ? `最後一根 <b style="color:var(--c-${col})">${PAINT_NAME[col]}</b>：${PAINT_WHY[col]}`
-      + (n > 1 ? `（昨高 ${num(k.h[n-2],2)}、昨低 ${num(k.l[n-2],2)}）` : '')
+      + (n > 1 ? `（${prev}高 ${num(k.h[n-2],2)}、${prev}低 ${num(k.l[n-2],2)}）` : '')
     : '只有一根，沒有前一根可比';
-  return `<section><h2><b>K 線</b><span class="n">${esc(k.t[0])} ~ ${esc(k.t[n-1])}　共 ${n} 根
-      顏色＝高低點跟前一根比，不看開收盤</span></h2>
-    <div class="kchips">${have.map((x) =>
+  const span = tf === 'D' ? `${esc(k.t[0])} ~ ${esc(k.t[n-1])}`
+    : `${esc((k.day || '').replace(/(\d{4})(\d\d)(\d\d)/, '$1-$2-$3'))}
+       ${esc(k.t[0])}~${esc(k.t[n-1])}`;
+  return `<section><h2><b>K 線</b><span class="n">${span}　共 ${n} 根
+      顏色＝高低點跟前一根比</span></h2>
+    <div class="kchips">${TFS.filter(([v]) => mine[v]).map(([v, t]) =>
+      `<button data-tf="${v}" aria-pressed="${v === tf}">${t}</button>`).join('')}
+      <span style="flex:0 0 8px"></span>${have.map((x) =>
       `<button data-k="${x.symbol}" aria-pressed="${x.symbol === kSel}">${esc(x.name)}</button>`
     ).join('')}</div>
     <div class="kwrap">${drawK(k)}</div>
@@ -233,8 +291,9 @@ function secAlerts() {
   const a = doc.alerts || [];
   if (!a.length) return `<section><h2><b>警報</b><span class="n">沒有觸發中的</span></h2>
     <div class="empty">監控條件要在電腦上設，這裡只顯示結果。</div></section>`;
-  return `<section><h2><b>警報</b><span class="n">${a.length}</span></h2>` + a.map((x) => `
-    <div class="row"><div class="l">
+  return `<section><h2><b>警報</b><span class="n">${a.length}　點一下看 K 棒</span></h2>`
+    + a.map((x) => `
+    <div class="row" data-k="${x.symbol}"><div class="l">
       <div class="nm">${esc(x.name)} <span class="sub">${esc(x.symbol)}</span></div>
       <div class="sub">${esc(x.message)}</div></div>
       <div class="r"><div class="px">${num(x.price, 2)}</div>
@@ -247,16 +306,24 @@ function secQuotes() {
   return `<section><h2><b>自選股</b><span class="n">${q.length} 檔</span></h2>` + q.map((x) => {
     const lim = x.limit_up ? `<span class="lim" style="background:var(--up)">漲停</span>`
               : x.limit_down ? `<span class="lim" style="background:var(--down)">跌停</span>` : '';
-    // 標籤照方向上色：偏多紅、偏空綠，跟看盤同一套
+    // 標籤照方向上色：偏多紅、偏空綠，跟看盤同一套。舊日期的在後端就濾掉了。
     const tags = (x.tags || []).map((t) =>
-      `<span class="tag ${t.b || ''}" title="${t.b === 'long' ? '條件偏多'
-        : t.b === 'short' ? '條件偏空' : ''}">${esc(t.t)}</span>`).join('');
+      `<span class="tag ${t.b || ''}" title="${esc(t.full || t.t)}${
+        t.b === 'long' ? '（條件偏多）' : t.b === 'short' ? '（條件偏空）' : ''
+      }">${esc(t.t)}</span>`).join('');
     const vr = (x.vol_ratio != null) ? `量比 ${num(x.vol_ratio, 2)}` : '';
+    // 看盤那張表 `量比` 後面還有開盤、漲跌、總量 —— 手機上擺成第三行
+    const ohlc = x.last
+      ? `開 ${num(x.open, 2)}　高 <span class="up">${num(x.high, 2)}</span>`
+        + `　低 <span class="down">${num(x.low, 2)}</span>`
+        + `　量 ${Math.round(x.volume || 0).toLocaleString()}`
+      : '';
     return `<div class="row" data-k="${x.symbol}"><div class="l">
       <div class="nm">${esc(x.name)} ${lim}</div>
-      <div class="sub">${esc(x.symbol)}　${vr} ${tags}</div></div>
+      <div class="sub">${esc(x.symbol)}　${vr} ${tags}</div>
+      ${ohlc ? `<div class="sub ohlc">${ohlc}</div>` : ''}</div>
       <div class="r">${x.last ? `<div class="px ${cls(x.change_pct)}">${num(x.last, 2)}</div>
-      <div class="pc ${cls(x.change_pct)}">${sign(x.change_pct)}%</div>`
+      <div class="pc ${cls(x.change_pct)}">${sign(x.change)}　${sign(x.change_pct)}%</div>`
       // **沒成交價就寫「沒報價」，不要印 0.00。** 0.00／0.00% 看起來像真的數字，
       // 但意思是「不知道」（2027-01-02 在奧義賽博-KY創身上看到）。
       : `<div class="pc" style="color:var(--faint)">沒報價</div>`}</div></div>`;
@@ -295,6 +362,23 @@ function secFlow() {
     + `</div>${f.ready ? '' : `<div class="note">${esc(f.why)}，先顯示累計金額。</div>`}</section>`;
 }
 
+function secScreener() {
+  // 當天現打的選股結果（2027-01-02 使用者：「我要即時的資料 更新每一天」）。
+  // **沒選到也要講**，空白會讓人以為是壞掉而不是「今天真的沒有」。
+  const s = doc.screener || {}, gs = s.groups || [];
+  if (!gs.length) return '';
+  return `<section><h2><b>今日選股</b><span class="n">${esc(s.date || '')}</span></h2>
+    <div class="plist">` + gs.map((g) => `
+    <div class="pl"><h3><span class="tag ${g.bias || ''}">${esc(g.tag)}</span>
+      <span class="n">${esc(g.label)}　${g.count} 檔</span></h3>
+      ${g.error ? `<div class="cond warn">抓不到：${esc(g.error)}</div>` : ''}
+      <div class="syms">${g.rows.length ? g.rows.map((r) =>
+        `<span class="${cls(r.change_pct)}">${esc(r.name || r.symbol)}
+         <small style="color:var(--faint)">${esc(r.symbol)}</small></span>`).join('')
+        : `<span style="border:0;color:var(--faint)">今天沒有符合的</span>`}
+      </div></div>`).join('') + '</div></section>';
+}
+
 function secPicks() {
   // `/api/picks` 回的是 `lists`（每張名單一組），不是一排個股 —— 第一版讀錯 key，
   // 所以這塊永遠是空的、整個 section 被藏起來（2027-01-02 修）。
@@ -314,25 +398,86 @@ function secPicks() {
 
 function render() {
   head();
-  $('app').innerHTML = secK() + secAlerts() + secQuotes() + secPaint() + secFlow() + secPicks();
+  $('app').innerHTML = secK() + secAlerts() + secQuotes() + secScreener()
+                     + secPaint() + secFlow() + secPicks();
   const bad = (doc.errors || []);
   $('foot').innerHTML = '唯讀，不能下單。電腦關機或沒開盤程式就不會更新。'
     + (bad.length ? `<br><span class="warn">這幾塊抓不到：${esc(bad.join('、'))}</span>` : '');
 }
+
+// ── 浮動半截視窗 ──────────────────────────────────────
+// 2027-01-02 使用者：「警報出來的個股點下去要能連結k棒 … 可以做一個浮動假視窗
+// 這樣彈射一半出來看」。點警報或自選股任一列就從下面彈出一半，
+// 上面那半仍看得到原本的清單，關掉回到原位、不會失去捲動位置。
+let sheetSym = null;
+
+function openSheet(sym) {
+  const k = kOf(sym, tf);
+  const q = (doc.quotes || []).find((x) => x.symbol === sym);
+  const name = (q && q.name) || sym;
+  let inner = `<div class="grab"></div>
+    <div class="shd"><span class="t">${esc(name)}</span><span class="c">${esc(sym)}</span>
+      <button class="x" data-close="1">關閉</button></div>`;
+  if (q && q.last) {
+    inner += `<div class="klast"><span class="${cls(q.change_pct)}"
+        style="font-size:18px;font-weight:700">${num(q.last, 2)}</span>
+      <span class="${cls(q.change_pct)}">${sign(q.change)}　${sign(q.change_pct)}%</span><br>
+      開 ${num(q.open, 2)}　高 <span class="up">${num(q.high, 2)}</span>
+      　低 <span class="down">${num(q.low, 2)}</span>
+      　量 ${Math.round(q.volume || 0).toLocaleString()}</div>`;
+  }
+  if (k) {
+    const n = k.t.length, col = CODE[k.k[n - 1]];
+    inner += `<div class="kwrap">${drawK(k)}</div>
+      <div class="klast">${k.t[0]} ~ ${k.t[n-1]}　共 ${n} 根<br>${col
+        ? `最後一根 <b style="color:var(--c-${col})">${PAINT_NAME[col]}</b>：${PAINT_WHY[col]}`
+        : '只有一根，沒有前一根可比'}</div>`;
+  } else {
+    inner += `<div class="empty">這一檔沒有日線資料。</div>`;
+  }
+  $('sheet').innerHTML = inner;
+  sheetSym = sym;
+  $('sheet').classList.add('on');
+  $('back').classList.add('on');
+  $('sheet').scrollTop = 0;
+}
+
+function closeSheet() {
+  sheetSym = null;
+  $('sheet').classList.remove('on');
+  $('back').classList.remove('on');
+}
+$('back').addEventListener('click', closeSheet);
+$('sheet').addEventListener('click', (e) => {
+  if (e.target.closest('[data-close]')) closeSheet();
+});
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSheet(); });
+// 往下滑就關 —— 手機上比去按那顆「關閉」自然
+let touchY = null;
+$('sheet').addEventListener('touchstart', (e) => {
+  touchY = $('sheet').scrollTop <= 0 ? e.touches[0].clientY : null;
+}, {passive: true});
+$('sheet').addEventListener('touchmove', (e) => {
+  if (touchY !== null && e.touches[0].clientY - touchY > 70) { closeSheet(); touchY = null; }
+}, {passive: true});
 
 // **只綁一次。** `render()` 只換 #app 的內容、#app 本身不會被換掉，
 // 所以在 render 裡綁會越疊越多層（每 30 秒重畫一次，一小時就 120 層）。
 $('app').addEventListener('click', (e) => {
   const chip = e.target.closest('.chips button');
   if (chip) { paintFilt = chip.dataset.k; render(); return; }
-  const pick = e.target.closest('[data-k]');
-  if (pick && (doc.kline || {})[pick.dataset.k] && pick.dataset.k !== kSel) {
-    kSel = pick.dataset.k;
-    render();
-    // 點自選股那一列也會換圖，但圖在最上面 —— 捲回去，不然會以為沒反應
-    const top = $('app').firstElementChild;
-    if (top) top.scrollIntoView({block: 'start', behavior: 'smooth'});
+  const chipTf = e.target.closest('.kchips button[data-tf]');
+  if (chipTf) {
+    tf = chipTf.dataset.tf;
+    try { localStorage.setItem('sig-tf', tf); } catch (err) {}
+    render(); return;
   }
+  const chipK = e.target.closest('.kchips button[data-k]');
+  if (chipK) { kSel = chipK.dataset.k; render(); return; }
+  // 警報、自選股任一列 → 彈出半截視窗看那一檔的 K 棒（不要換掉上面那張圖，
+  // 不然捲動位置就跑掉了）
+  const pick = e.target.closest('[data-k]');
+  if (pick) openSheet(pick.dataset.k);
 });
 
 async function load() {
@@ -347,6 +492,8 @@ async function load() {
       fetch(`kline.json?t=${t}`, {cache: 'no-store'}).catch(() => null),
     ]);
     doc = await r.json();
+    // 版本對不上就整頁重載，**不要先畫舊版再跳** —— 畫一半又重整比直接重整更亂
+    if (checkBuild(doc.build)) return;
     doc.kline = rk && rk.ok ? await rk.json().catch(() => ({})) : {};
     render();
   } catch (e) {
