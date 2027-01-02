@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<meta name="color-scheme" content="dark light">
+<title>訊號</title>
+<style>
+/* 手機直式一欄。**不要把桌機三欄硬塞進來** —— 單手滑、大字、點得開。 */
+:root{
+  --bg:#0b0b0c; --panel:#141416; --line:#232327; --line2:#34343a;
+  --fg:#e8e8ea; --dim:#9a9aa2; --faint:#6e6e78;
+  --up:#e03c3c; --down:#28a05a; --accent:#ffd54a; --warn:#ff6b6b;
+  /* 變色日K的五色，跟看盤那邊同一組 */
+  --c-red:#e23b3b; --c-green:#1f9d55; --c-yellow:#f2c230; --c-gray:#9aa3a0; --c-none:#ffffff;
+}
+@media (prefers-color-scheme: light){
+  :root{ --bg:#f6f6f4; --panel:#fff; --line:#e2e1da; --line2:#c9c8c0;
+         --fg:#17171a; --dim:#6b6a66; --faint:#9a9893;
+         --up:#c62828; --down:#1b7a43; --accent:#2a78d6; --warn:#a32d2d; }
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);
+     font:16px/1.5 -apple-system,"PingFang TC","Noto Sans TC",system-ui,sans-serif;
+     padding:0 0 env(safe-area-inset-bottom)}
+header{position:sticky;top:0;z-index:5;background:var(--panel);
+       border-bottom:1px solid var(--line);padding:10px 12px;
+       padding-top:calc(10px + env(safe-area-inset-top))}
+.hd{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+h1{font-size:17px;margin:0;font-weight:700}
+.meta{color:var(--dim);font-size:12px}
+.warn{color:var(--warn)}
+.idx{display:flex;gap:14px;margin-top:6px;font-size:14px;flex-wrap:wrap}
+.idx b{font-weight:600}
+section{margin:10px 8px;background:var(--panel);border:1px solid var(--line);border-radius:10px}
+h2{font-size:14px;margin:0;padding:9px 12px;border-bottom:1px solid var(--line);
+   color:var(--dim);font-weight:600;display:flex;gap:8px;align-items:baseline}
+h2 .n{color:var(--faint);font-weight:400}
+.empty{padding:14px 12px;color:var(--faint);font-size:13px}
+/* 報價列：代號名稱在左，價格漲跌在右，整列 44px 好點 */
+.row{display:flex;align-items:center;gap:10px;padding:9px 12px;
+     border-bottom:1px solid var(--line);min-height:44px}
+.row:last-child{border-bottom:0}
+.row .l{flex:1;min-width:0}
+.row .nm{font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .sub{font-size:11px;color:var(--faint);margin-top:1px}
+.row .r{text-align:right;font-variant-numeric:tabular-nums;flex:0 0 auto}
+.row .px{font-size:16px;font-weight:600}
+.row .pc{font-size:13px}
+.up{color:var(--up)} .down{color:var(--down)}
+.tag{display:inline-block;font-size:10px;padding:1px 5px;border-radius:3px;
+     border:1px solid var(--line2);color:var(--dim);margin-inline-end:4px}
+.lim{font-size:10px;padding:1px 5px;border-radius:3px;color:#fff}
+/* 變色日K：色塊 + 名稱，一行塞兩三個 */
+.chips{display:flex;gap:6px;flex-wrap:wrap;padding:10px 12px 2px}
+.chips button{font:inherit;font-size:13px;min-height:34px;padding:0 10px;
+     border-radius:6px;border:1px solid var(--line2);background:var(--bg);color:var(--fg)}
+.chips button[aria-pressed=true]{background:var(--fg);color:var(--bg);border-color:var(--fg)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(118px,1fr));
+      gap:5px;padding:8px 12px 12px}
+.cell{display:flex;align-items:center;gap:6px;padding:6px 8px;font-size:13px;
+      border:1px solid var(--line2);border-radius:6px;min-height:36px}
+.sw{width:11px;height:11px;border-radius:2px;flex:0 0 auto;border:1px solid #0006}
+.cell .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cell small{color:var(--faint);margin-inline-start:auto;flex:0 0 auto}
+/* 族群流速：一條比例條 */
+.flow{padding:4px 12px 12px}
+.fr{display:flex;align-items:center;gap:8px;padding:6px 0;font-size:14px}
+.fr .fn{flex:0 0 5.5em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fr .fb{flex:1;height:8px;border-radius:4px;background:var(--line);overflow:hidden}
+.fr .fb i{display:block;height:100%;background:var(--accent)}
+.fr .fv{flex:0 0 auto;font-variant-numeric:tabular-nums;font-size:13px;color:var(--dim)}
+.note{padding:0 12px 11px;color:var(--faint);font-size:12px;line-height:1.45}
+footer{padding:14px 12px 28px;color:var(--faint);font-size:12px;text-align:center}
+</style>
+</head>
+<body>
+<header>
+  <div class="hd"><h1>訊號</h1><span class="meta" id="meta">載入中…</span></div>
+  <div class="idx" id="idx"></div>
+</header>
+<main id="app"></main>
+<footer id="foot">唯讀，不能下單</footer>
+<script>
+'use strict';
+const $ = (i) => document.getElementById(i);
+const esc = (s) => String(s == null ? '' : s)
+  .replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const num = (v, d) => (v == null || v === '' || isNaN(v)) ? '—'
+  : Number(v).toLocaleString('en-US', {minimumFractionDigits: d == null ? 2 : d,
+                                       maximumFractionDigits: d == null ? 2 : d});
+const cls = (v) => v > 0 ? 'up' : v < 0 ? 'down' : '';
+const sign = (v) => (v > 0 ? '+' : '') + num(v, 2);
+const 億 = (v) => (v == null || isNaN(v)) ? '—' : (Number(v) / 1e8).toFixed(1);
+
+const PAINT = {red:'var(--c-red)', green:'var(--c-green)', yellow:'var(--c-yellow)',
+               gray:'var(--c-gray)', none:'var(--c-none)'};
+const PAINT_NAME = {red:'紅', green:'綠', yellow:'黃', gray:'灰', none:'白'};
+let doc = null, paintFilt = 'all';
+
+function head() {
+  const bits = [];
+  // **報價是哪來的、是不是延遲的，一定要寫。** 手機上看到一個數字卻不知道
+  // 它是 15 分鐘前的還是現在的，那比沒有還糟。
+  if (doc.source) bits.push(doc.source === 'capital' ? '群益即時'
+    : doc.delayed ? 'MIS 延遲約 20 秒' : doc.source);
+  if (doc.trade_date) {
+    const t = doc.trade_date, today = doc.date.replace(/-/g, '');
+    if (t !== today) bits.push(`<span class="warn">報價停在 ${t.slice(4,6)}/${t.slice(6,8)}</span>`);
+  }
+  bits.push(`${esc(doc.at)} 更新`);
+  $('meta').innerHTML = bits.join('・');
+  $('idx').innerHTML = (doc.indices || []).map((i) =>
+    `<span>${esc(i.short)} <b class="${cls(i.change_pct)}">${num(i.last, 2)}</b>
+     <span class="${cls(i.change_pct)}">${sign(i.change_pct)}%</span></span>`).join('');
+}
+
+function secAlerts() {
+  const a = doc.alerts || [];
+  if (!a.length) return `<section><h2>警報 <span class="n">沒有觸發中的</span></h2>
+    <div class="empty">監控條件要在電腦上設，這裡只顯示結果。</div></section>`;
+  return `<section><h2>警報 <span class="n">${a.length}</span></h2>` + a.map((x) => `
+    <div class="row"><div class="l">
+      <div class="nm">${esc(x.name)} <span class="sub">${esc(x.symbol)}</span></div>
+      <div class="sub">${esc(x.message)}</div></div>
+      <div class="r"><div class="px">${num(x.price, 2)}</div>
+      <div class="pc sub">${esc(x.at)}</div></div></div>`).join('') + '</section>';
+}
+
+function secQuotes() {
+  const q = doc.quotes || [];
+  if (!q.length) return `<section><h2>自選股</h2><div class="empty">沒有報價。</div></section>`;
+  return `<section><h2>自選股 <span class="n">${q.length} 檔</span></h2>` + q.map((x) => {
+    const lim = x.limit_up ? `<span class="lim" style="background:var(--up)">漲停</span>`
+              : x.limit_down ? `<span class="lim" style="background:var(--down)">跌停</span>` : '';
+    const tags = (x.tags || []).map((t) => `<span class="tag">${esc(t)}</span>`).join('');
+    const vr = (x.vol_ratio != null) ? `量比 ${num(x.vol_ratio, 2)}` : '';
+    return `<div class="row"><div class="l">
+      <div class="nm">${esc(x.name)} ${lim}</div>
+      <div class="sub">${esc(x.symbol)}　${vr} ${tags}</div></div>
+      <div class="r"><div class="px ${cls(x.change_pct)}">${num(x.last, 2)}</div>
+      <div class="pc ${cls(x.change_pct)}">${sign(x.change_pct)}%</div></div></div>`;
+  }).join('') + '</section>';
+}
+
+function secPaint() {
+  const p = doc.paint || {}, rows = p.rows || [], c = p.counts || {};
+  if (!rows.length) return '';
+  const opts = [['all', '全部', rows.length],
+                ...Object.keys(PAINT).map((k) => [k, PAINT_NAME[k], c[k] || 0])];
+  const show = rows.filter((r) => paintFilt === 'all' || r.color === paintFilt);
+  return `<section><h2>變色日K <span class="n">看高低點跟前一根比，不看開收盤</span></h2>
+    <div class="chips">${opts.map(([k, t, n]) =>
+      `<button data-k="${k}" aria-pressed="${paintFilt === k}">${t} ${n}</button>`).join('')}</div>
+    <div class="grid">${show.length ? show.map((r) => `
+      <div class="cell"><i class="sw" style="background:${PAINT[r.color] || PAINT.none}"></i>
+      <span class="nm">${esc(r.name)}</span>
+      ${r.name === r.symbol ? '' : `<small>${esc(r.symbol)}</small>`}</div>`).join('')
+      : `<div class="empty">沒有最後一根是${PAINT_NAME[paintFilt] || ''}色的</div>`}</div>
+    </section>`;
+}
+
+function secFlow() {
+  const f = doc.flow || {}, rows = f.rows || [];
+  if (!rows.length) return '';
+  const top = Math.max(1, ...rows.map((r) => r.share || 0));
+  const title = f.ready ? `族群資金流速 <span class="n">近 ${f.mins} 分新增</span>`
+                        : `族群 <span class="n">累計金額</span>`;
+  return `<section><h2>${title}</h2><div class="flow">` + rows.map((r) => `
+    <div class="fr"><span class="fn">${esc(r.name)}</span>
+      <span class="${cls(r.change_pct)}" style="flex:0 0 3.6em;text-align:right;font-size:13px">
+        ${r.estimated ? '~' : ''}${sign(r.change_pct)}%</span>
+      <span class="fb"><i style="width:${Math.max(0, (r.share || 0) / top * 100)}%"></i></span>
+      <span class="fv">${f.ready ? 億(r.delta) + ' 億' : num(r.share, 1) + '%'}</span></div>`).join('')
+    + `</div>${f.ready ? '' : `<div class="note">${esc(f.why)}，先顯示累計金額。</div>`}</section>`;
+}
+
+function secPicks() {
+  const p = doc.picks || [];
+  if (!p.length) return '';
+  return `<section><h2>量化選股 <span class="n">${p.length}</span></h2>` + p.map((x) => `
+    <div class="row"><div class="l"><div class="nm">${esc(x.name || x.symbol)}</div>
+      <div class="sub">${esc(x.symbol)}　${esc(x.strategy || '')}</div></div></div>`).join('')
+    + '</section>';
+}
+
+function render() {
+  head();
+  $('app').innerHTML = secAlerts() + secQuotes() + secPaint() + secFlow() + secPicks();
+  const chips = document.querySelector('.chips');
+  if (chips) chips.addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (b) { paintFilt = b.dataset.k; render(); }
+  });
+  const bad = (doc.errors || []);
+  $('foot').innerHTML = '唯讀，不能下單。電腦關機或沒開盤程式就不會更新。'
+    + (bad.length ? `<br><span class="warn">這幾塊抓不到：${esc(bad.join('、'))}</span>` : '');
+}
+
+async function load() {
+  // **一定要帶會變的查詢字串。** GitHub Pages 回 Cache-Control: max-age=600，
+  // 不帶的話 CDN 會餵你 10 分鐘前的檔案，推了也看不到（2027-01-02 實測）。
+  try {
+    const r = await fetch(`data.json?t=${Date.now()}`, {cache: 'no-store'});
+    doc = await r.json();
+    render();
+  } catch (e) {
+    $('meta').innerHTML = `<span class="warn">抓不到資料：${esc(e)}</span>`;
+  }
+}
+load();
+setInterval(load, 30000);
+// 從背景切回來立刻更新一次 —— 手機切 app 很頻繁，不要讓人盯著舊數字
+document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
+</script>
+</body>
+</html>
