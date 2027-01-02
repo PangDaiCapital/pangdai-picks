@@ -36,7 +36,9 @@ h1{font-size:17px;margin:0;font-weight:700}
 section{margin:10px 8px;background:var(--panel);border:1px solid var(--line);border-radius:10px}
 h2{font-size:14px;margin:0;padding:9px 12px;border-bottom:1px solid var(--line);
    color:var(--dim);font-weight:600;display:flex;gap:8px;align-items:baseline}
-h2 .n{color:var(--faint);font-weight:400}
+/* 標題不准被副標擠到換行（「K 線」曾經被擠成上下兩個字） */
+h2 > b{font-weight:600;flex:0 0 auto;white-space:nowrap}
+h2 .n{color:var(--faint);font-weight:400;min-width:0}
 .empty{padding:14px 12px;color:var(--faint);font-size:13px}
 /* 報價列：代號名稱在左，價格漲跌在右，整列 44px 好點 */
 .row{display:flex;align-items:center;gap:10px;padding:9px 12px;
@@ -51,6 +53,30 @@ h2 .n{color:var(--faint);font-weight:400}
 .up{color:var(--up)} .down{color:var(--down)}
 .tag{display:inline-block;font-size:10px;padding:1px 5px;border-radius:3px;
      border:1px solid var(--line2);color:var(--dim);margin-inline-end:4px}
+/* 標籤要分得出方向。**看盤那邊偏多紅、偏空綠，這裡照同一套** ——
+   第一版全是灰的，「漲停外賣」跟「跌停外買」長得一模一樣（2027-01-02 使用者回報）。 */
+.tag.long{background:rgba(214,48,49,.22);border-color:var(--up);color:var(--up)}
+.tag.short{background:rgba(0,168,107,.20);border-color:var(--down);color:var(--down)}
+/* K 線：自己畫 SVG，不拉 175KB 的圖表庫 —— 手機用 4G 冷啟動時那是真的成本 */
+.kchips{display:flex;gap:6px;overflow-x:auto;padding:9px 12px;
+        -webkit-overflow-scrolling:touch;scrollbar-width:none}
+.kchips::-webkit-scrollbar{display:none}
+.kchips button{flex:0 0 auto;font:inherit;font-size:13px;min-height:34px;padding:0 11px;
+     border-radius:6px;border:1px solid var(--line2);background:var(--bg);color:var(--fg);
+     white-space:nowrap}
+.kchips button[aria-pressed=true]{background:var(--fg);color:var(--bg);border-color:var(--fg)}
+.kwrap{padding:0 8px 4px}
+.kwrap svg{display:block;width:100%;height:auto}
+.klast{padding:2px 12px 12px;font-size:12px;color:var(--dim);line-height:1.5}
+.klast b{font-weight:700}
+/* 選股名單 */
+.plist{padding:2px 12px 12px}
+.pl{margin-bottom:10px}
+.pl h3{font-size:13px;margin:0 0 2px;font-weight:600}
+.pl .cond{font-size:11px;color:var(--faint);margin-bottom:5px}
+.pl .syms{display:flex;flex-wrap:wrap;gap:4px}
+.pl .syms span{font-size:12px;padding:3px 7px;border-radius:5px;
+     border:1px solid var(--line2);white-space:nowrap}
 .lim{font-size:10px;padding:1px 5px;border-radius:3px;color:#fff}
 /* 變色日K：色塊 + 名稱，一行塞兩三個 */
 .chips{display:flex;gap:6px;flex-wrap:wrap;padding:10px 12px 2px}
@@ -97,7 +123,16 @@ const 億 = (v) => (v == null || isNaN(v)) ? '—' : (Number(v) / 1e8).toFixed(1
 const PAINT = {red:'var(--c-red)', green:'var(--c-green)', yellow:'var(--c-yellow)',
                gray:'var(--c-gray)', none:'var(--c-none)'};
 const PAINT_NAME = {red:'紅', green:'綠', yellow:'黃', gray:'灰', none:'白'};
-let doc = null, paintFilt = 'all';
+// K 棒顏色壓成一個字母（見 signals.pack_bars）。'-' 是第一根，沒有前一根可比。
+const CODE = {r:'red', g:'green', y:'yellow', a:'gray', w:'none'};
+const PAINT_WHY = {
+  red: '今高 > 昨高、今低 > 昨低（整根往上推）',
+  green: '今高 < 昨高、今低 < 昨低（整根往下掉）',
+  yellow: '今高 < 昨高、今低 > 昨低（內包、收斂）',
+  gray: '今高 > 昨高、今低 < 昨低（外包、擴張）',
+  none: '平高或平低，四條都不符',
+};
+let doc = null, paintFilt = 'all', kSel = null;
 
 function head() {
   const bits = [];
@@ -116,11 +151,89 @@ function head() {
      <span class="${cls(i.change_pct)}">${sign(i.change_pct)}%</span></span>`).join('');
 }
 
+// ── K 線 ──────────────────────────────────────────────
+// **自己畫 SVG，不拉圖表庫。** 80 根日K在手機上一屏就看完，不需要拖拉縮放，
+// 而 lightweight-charts 是 175KB —— 用 4G 冷啟動時那是真的成本（2027-01-02）。
+function drawK(k) {
+  const n = k.t.length;
+  if (!n) return '';
+  // viewBox 的比例就是圖在手機上的高矮（寬度吃滿螢幕、高度照比例算）。
+  // 700×(380+80) 在 375px 寬的手機上約 246px 高 —— 再矮就看不出型態。
+  const W = 700, H = 380, VH = 80, PAD = 6, RIGHT = 52;
+  const w = W - RIGHT;
+  let hi = -Infinity, lo = Infinity, vmax = 0;
+  for (let i = 0; i < n; i++) {
+    if (k.h[i] > hi) hi = k.h[i];
+    if (k.l[i] < lo) lo = k.l[i];
+    if ((k.v[i] || 0) > vmax) vmax = k.v[i] || 0;
+  }
+  const span = (hi - lo) || 1;
+  const Y = (p) => PAD + (hi - p) / span * (H - PAD * 2);
+  const step = w / n, bw = Math.max(1.6, step * 0.62);
+  let body = '', vol = '';
+  for (let i = 0; i < n; i++) {
+    const cx = i * step + step / 2;
+    const col = CODE[k.k[i]];
+    // 第一根沒有前一根可比（'-'）：**留漲跌色，不要混成白色** ——
+    // 白色在這套規則裡是「平高或平低」的意思。
+    const fill = col ? `var(--c-${col})` : (k.c[i] >= k.o[i] ? 'var(--up)' : 'var(--down)');
+    const yH = Y(k.h[i]), yL = Y(k.l[i]);
+    const yO = Y(k.o[i]), yC = Y(k.c[i]);
+    const top = Math.min(yO, yC), h = Math.max(1, Math.abs(yC - yO));
+    body += `<line x1="${cx.toFixed(1)}" y1="${yH.toFixed(1)}" x2="${cx.toFixed(1)}"`
+          + ` y2="${yL.toFixed(1)}" stroke="${fill}" stroke-width="1.1"/>`
+          + `<rect x="${(cx - bw / 2).toFixed(1)}" y="${top.toFixed(1)}"`
+          + ` width="${bw.toFixed(1)}" height="${h.toFixed(1)}" fill="${fill}"/>`;
+    const vh = vmax ? (k.v[i] || 0) / vmax * (VH - 2) : 0;
+    vol += `<rect x="${(cx - bw / 2).toFixed(1)}" y="${(VH - vh).toFixed(1)}"`
+         + ` width="${bw.toFixed(1)}" height="${vh.toFixed(1)}" fill="${fill}" opacity=".45"/>`;
+  }
+  // 右邊三個價格刻度 —— 沒有刻度的 K 線等於看心情
+  let ax = '';
+  for (const f of [0, 0.5, 1]) {
+    const p = hi - span * f, y = Y(p);
+    ax += `<line x1="0" y1="${y.toFixed(1)}" x2="${w}" y2="${y.toFixed(1)}"`
+        + ` stroke="var(--line)" stroke-width="1"/>`
+        + `<text x="${w + 4}" y="${(y + 3.5).toFixed(1)}" font-size="11"`
+        + ` fill="var(--faint)">${num(p, 1)}</text>`;
+  }
+  return `<svg viewBox="0 0 ${W} ${H + VH + 6}" preserveAspectRatio="none"
+            role="img" aria-label="日K線">
+      <g>${ax}</g><g>${body}</g>
+      <g transform="translate(0,${H + 6})">${vol}</g></svg>`;
+}
+
+function secK() {
+  const kl = doc.kline || {}, q = doc.quotes || [];
+  const have = q.filter((x) => kl[x.symbol]);
+  if (!have.length) {
+    return `<section><h2>K 線</h2><div class="empty">
+      沒有日線資料。電腦上跑 <code>python scripts/fetch_market_yahoo.py</code> 補抓。
+      </div></section>`;
+  }
+  if (!kSel || !kl[kSel]) kSel = have[0].symbol;
+  const me = have.find((x) => x.symbol === kSel) || have[0];
+  const k = kl[kSel], n = k.t.length;
+  const col = CODE[k.k[n - 1]];
+  const why = col
+    ? `最後一根 <b style="color:var(--c-${col})">${PAINT_NAME[col]}</b>：${PAINT_WHY[col]}`
+      + (n > 1 ? `（昨高 ${num(k.h[n-2],2)}、昨低 ${num(k.l[n-2],2)}）` : '')
+    : '只有一根，沒有前一根可比';
+  return `<section><h2><b>K 線</b><span class="n">${esc(k.t[0])} ~ ${esc(k.t[n-1])}　共 ${n} 根
+      顏色＝高低點跟前一根比，不看開收盤</span></h2>
+    <div class="kchips">${have.map((x) =>
+      `<button data-k="${x.symbol}" aria-pressed="${x.symbol === kSel}">${esc(x.name)}</button>`
+    ).join('')}</div>
+    <div class="kwrap">${drawK(k)}</div>
+    <div class="klast">${esc(me.name)} ${esc(kSel)}　開 ${num(k.o[n-1],2)}　高 ${num(k.h[n-1],2)}
+      　低 ${num(k.l[n-1],2)}　收 ${num(k.c[n-1],2)}<br>${why}</div></section>`;
+}
+
 function secAlerts() {
   const a = doc.alerts || [];
-  if (!a.length) return `<section><h2>警報 <span class="n">沒有觸發中的</span></h2>
+  if (!a.length) return `<section><h2><b>警報</b><span class="n">沒有觸發中的</span></h2>
     <div class="empty">監控條件要在電腦上設，這裡只顯示結果。</div></section>`;
-  return `<section><h2>警報 <span class="n">${a.length}</span></h2>` + a.map((x) => `
+  return `<section><h2><b>警報</b><span class="n">${a.length}</span></h2>` + a.map((x) => `
     <div class="row"><div class="l">
       <div class="nm">${esc(x.name)} <span class="sub">${esc(x.symbol)}</span></div>
       <div class="sub">${esc(x.message)}</div></div>
@@ -131,16 +244,22 @@ function secAlerts() {
 function secQuotes() {
   const q = doc.quotes || [];
   if (!q.length) return `<section><h2>自選股</h2><div class="empty">沒有報價。</div></section>`;
-  return `<section><h2>自選股 <span class="n">${q.length} 檔</span></h2>` + q.map((x) => {
+  return `<section><h2><b>自選股</b><span class="n">${q.length} 檔</span></h2>` + q.map((x) => {
     const lim = x.limit_up ? `<span class="lim" style="background:var(--up)">漲停</span>`
               : x.limit_down ? `<span class="lim" style="background:var(--down)">跌停</span>` : '';
-    const tags = (x.tags || []).map((t) => `<span class="tag">${esc(t)}</span>`).join('');
+    // 標籤照方向上色：偏多紅、偏空綠，跟看盤同一套
+    const tags = (x.tags || []).map((t) =>
+      `<span class="tag ${t.b || ''}" title="${t.b === 'long' ? '條件偏多'
+        : t.b === 'short' ? '條件偏空' : ''}">${esc(t.t)}</span>`).join('');
     const vr = (x.vol_ratio != null) ? `量比 ${num(x.vol_ratio, 2)}` : '';
-    return `<div class="row"><div class="l">
+    return `<div class="row" data-k="${x.symbol}"><div class="l">
       <div class="nm">${esc(x.name)} ${lim}</div>
       <div class="sub">${esc(x.symbol)}　${vr} ${tags}</div></div>
-      <div class="r"><div class="px ${cls(x.change_pct)}">${num(x.last, 2)}</div>
-      <div class="pc ${cls(x.change_pct)}">${sign(x.change_pct)}%</div></div></div>`;
+      <div class="r">${x.last ? `<div class="px ${cls(x.change_pct)}">${num(x.last, 2)}</div>
+      <div class="pc ${cls(x.change_pct)}">${sign(x.change_pct)}%</div>`
+      // **沒成交價就寫「沒報價」，不要印 0.00。** 0.00／0.00% 看起來像真的數字，
+      // 但意思是「不知道」（2027-01-02 在奧義賽博-KY創身上看到）。
+      : `<div class="pc" style="color:var(--faint)">沒報價</div>`}</div></div>`;
   }).join('') + '</section>';
 }
 
@@ -150,7 +269,7 @@ function secPaint() {
   const opts = [['all', '全部', rows.length],
                 ...Object.keys(PAINT).map((k) => [k, PAINT_NAME[k], c[k] || 0])];
   const show = rows.filter((r) => paintFilt === 'all' || r.color === paintFilt);
-  return `<section><h2>變色日K <span class="n">看高低點跟前一根比，不看開收盤</span></h2>
+  return `<section><h2><b>變色日K</b><span class="n">看高低點跟前一根比，不看開收盤</span></h2>
     <div class="chips">${opts.map(([k, t, n]) =>
       `<button data-k="${k}" aria-pressed="${paintFilt === k}">${t} ${n}</button>`).join('')}</div>
     <div class="grid">${show.length ? show.map((r) => `
@@ -177,33 +296,58 @@ function secFlow() {
 }
 
 function secPicks() {
-  const p = doc.picks || [];
-  if (!p.length) return '';
-  return `<section><h2>量化選股 <span class="n">${p.length}</span></h2>` + p.map((x) => `
-    <div class="row"><div class="l"><div class="nm">${esc(x.name || x.symbol)}</div>
-      <div class="sub">${esc(x.symbol)}　${esc(x.strategy || '')}</div></div></div>`).join('')
-    + '</section>';
+  // `/api/picks` 回的是 `lists`（每張名單一組），不是一排個股 —— 第一版讀錯 key，
+  // 所以這塊永遠是空的、整個 section 被藏起來（2027-01-02 修）。
+  const ls = (doc.picks || []).filter((l) => (l.rows || []).length);
+  if (!ls.length) return '';
+  return `<section><h2><b>量化選股</b><span class="n">${esc(doc.picks_day || '')}</span></h2>
+    <div class="plist">` + ls.map((l) => `
+    <div class="pl"><h3>${esc(l.label)} <span class="n">${l.count} 檔</span></h3>
+      ${l.cond ? `<div class="cond">${esc(l.cond)}</div>` : ''}
+      <div class="syms">${l.rows.map((r) =>
+        `<span class="${cls(r.change_pct)}">${esc(r.name)}
+         <small style="color:var(--faint)">${esc(r.symbol)}</small></span>`).join('')}
+      ${l.count > l.rows.length ? `<span style="border:0;color:var(--faint)">
+        …還有 ${l.count - l.rows.length} 檔</span>` : ''}</div></div>`).join('')
+    + '</div></section>';
 }
 
 function render() {
   head();
-  $('app').innerHTML = secAlerts() + secQuotes() + secPaint() + secFlow() + secPicks();
-  const chips = document.querySelector('.chips');
-  if (chips) chips.addEventListener('click', (e) => {
-    const b = e.target.closest('button');
-    if (b) { paintFilt = b.dataset.k; render(); }
-  });
+  $('app').innerHTML = secK() + secAlerts() + secQuotes() + secPaint() + secFlow() + secPicks();
   const bad = (doc.errors || []);
   $('foot').innerHTML = '唯讀，不能下單。電腦關機或沒開盤程式就不會更新。'
     + (bad.length ? `<br><span class="warn">這幾塊抓不到：${esc(bad.join('、'))}</span>` : '');
 }
 
+// **只綁一次。** `render()` 只換 #app 的內容、#app 本身不會被換掉，
+// 所以在 render 裡綁會越疊越多層（每 30 秒重畫一次，一小時就 120 層）。
+$('app').addEventListener('click', (e) => {
+  const chip = e.target.closest('.chips button');
+  if (chip) { paintFilt = chip.dataset.k; render(); return; }
+  const pick = e.target.closest('[data-k]');
+  if (pick && (doc.kline || {})[pick.dataset.k] && pick.dataset.k !== kSel) {
+    kSel = pick.dataset.k;
+    render();
+    // 點自選股那一列也會換圖，但圖在最上面 —— 捲回去，不然會以為沒反應
+    const top = $('app').firstElementChild;
+    if (top) top.scrollIntoView({block: 'start', behavior: 'smooth'});
+  }
+});
+
 async function load() {
   // **一定要帶會變的查詢字串。** GitHub Pages 回 Cache-Control: max-age=600，
   // 不帶的話 CDN 會餵你 10 分鐘前的檔案，推了也看不到（2027-01-02 實測）。
   try {
-    const r = await fetch(`data.json?t=${Date.now()}`, {cache: 'no-store'});
+    const t = Date.now();
+    // K 線拆在另一個檔案（日 K 一天只變一次，不必跟著每分鐘的報價重下）。
+    // 兩個一起抓，K 線那支失敗也不要擋住報價。
+    const [r, rk] = await Promise.all([
+      fetch(`data.json?t=${t}`, {cache: 'no-store'}),
+      fetch(`kline.json?t=${t}`, {cache: 'no-store'}).catch(() => null),
+    ]);
     doc = await r.json();
+    doc.kline = rk && rk.ok ? await rk.json().catch(() => ({})) : {};
     render();
   } catch (e) {
     $('meta').innerHTML = `<span class="warn">抓不到資料：${esc(e)}</span>`;
